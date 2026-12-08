@@ -179,7 +179,7 @@ final class HapticEngine {
     private let hapticEngine: CHHapticEngine?
     /// Plays the media audio that Core Haptics can play, together with the haptics. Made once a
     /// playback has such audio, as it uses the app's audio session
-    private var mediaAudioEngine: MediaAudioEngine?
+    private var mediaAudioEngine: CHHapticEngine?
 
     private var preloaded: [LoadKey: PlayableHaptics] = [:]
     private var preloading: [LoadKey: Preload] = [:]
@@ -197,12 +197,13 @@ final class HapticEngine {
         get { hapticEngine?.isMutedForHaptics ?? false }
         set {
             hapticEngine?.isMutedForHaptics = newValue
-            mediaAudioEngine?.hapticEngine.isMutedForHaptics = newValue
+            mediaAudioEngine?.isMutedForHaptics = newValue
         }
     }
 
     var isAudioMuted = false {
         didSet {
+            mediaAudioEngine?.isMutedForAudio = isAudioMuted
             playbacks.forEach { $0.isAudioMuted = isAudioMuted }
         }
     }
@@ -323,16 +324,17 @@ final class HapticEngine {
         let patterns = playable.loaded.content.patterns
         Task {
             let playing = await Task.detached { patterns.map { $0.playing(options.haptics) } }.value
-            playback.start(playable, hapticPatterns: coreHapticsPatterns(of: playing), options: options, on: self.hapticEngine, mediaAudioEngine: self.madeMediaAudioEngine)
+            playback.start(playable, hapticPatterns: PreparedPatterns(playing), options: options, on: self.hapticEngine, mediaAudioEngine: self.madeMediaAudioEngine)
         }
     }
 
     /// - Returns: `mediaAudioEngine`, which it makes unless it's made, or nil on devices without
     ///   haptics or if it can't be made
-    private func madeMediaAudioEngine() -> MediaAudioEngine? {
+    private func madeMediaAudioEngine() -> CHHapticEngine? {
         if mediaAudioEngine == nil && hapticEngine != nil {
-            mediaAudioEngine = MediaAudioEngine()
-            mediaAudioEngine?.hapticEngine.isMutedForHaptics = isHapticsMuted
+            mediaAudioEngine = makeMediaAudioEngine()
+            mediaAudioEngine?.isMutedForHaptics = isHapticsMuted
+            mediaAudioEngine?.isMutedForAudio = isAudioMuted
         }
         return mediaAudioEngine
     }
@@ -379,6 +381,25 @@ private final class Preload {
 
     init(completion: @escaping @MainActor () -> Void) {
         completions = [completion]
+    }
+}
+
+/// - Returns: An engine for media audio along with haptics, on the app's audio session, like
+///   `AVAudioPlayer`, so that the session's category applies to all media audio, such as
+///   `.playback` to play on silent. Nil if it can't be made
+private func makeMediaAudioEngine() -> CHHapticEngine? {
+    do {
+        #if os(macOS)
+        let mediaAudioEngine = try CHHapticEngine()
+        #else
+        let mediaAudioEngine = try CHHapticEngine(audioSession: .sharedInstance())
+        #endif
+        // Each playback starts it again
+        mediaAudioEngine.isAutoShutdownEnabled = true
+        return mediaAudioEngine
+    } catch {
+        logger.error("Failed to create the engine for media audio: \(String(describing: error), privacy: .public)")
+        return nil
     }
 }
 

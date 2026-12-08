@@ -6,12 +6,37 @@ import CoreHaptics
 /// that its engine starts the haptics and the audio together, on time
 private let coreHapticsStartLead: TimeInterval = 0.05
 
+/// Haptic patterns, prepared for Core Haptics.
+struct PreparedPatterns {
+    let patterns: [HapticPattern]
+    /// `patterns` for Core Haptics, or none if it rejects one
+    let coreHapticsPatterns: [CHHapticPattern]
+
+    init(_ patterns: [HapticPattern]) {
+        self.patterns = patterns
+        do {
+            coreHapticsPatterns = try patterns.map { try $0.coreHapticsPattern() }
+        } catch {
+            logger.error("Failed to create the haptic patterns: \(String(describing: error), privacy: .public)")
+            coreHapticsPatterns = []
+        }
+    }
+
+    /// - Returns: `coreHapticsPatterns`, the first of which plays `audio` along, or a pattern of
+    ///   `audio` alone if there are none, so that no other player plays it
+    /// - Throws: If Core Haptics rejects the pattern with the audio
+    func coreHapticsPatterns(playingAlong audio: [CoreHapticsAudioEvent]) throws -> [CHHapticPattern] {
+        let first = coreHapticsPatterns.isEmpty ? HapticPattern(events: []) : patterns[0]
+        return try [first.coreHapticsPattern(playingAlong: audio)] + coreHapticsPatterns.dropFirst()
+    }
+}
+
 /// A loaded haptic file with what plays it.
 @MainActor
 final class PlayableHaptics {
     let loaded: LoadedHaptics
-    /// The haptics as `loaded.hapticsOptions` play them, as patterns to play together
-    let hapticPatterns: [CHHapticPattern]
+    /// The haptics as `loaded.hapticsOptions` play them
+    let hapticPatterns: PreparedPatterns
     /// Players prepared to play each of `loaded.audio`, by its index, which playbacks take and
     /// give back. One per audio to begin with, so that the first playback starts right away
     private var idleAudioPlayers: [Int: [AVAudioPlayer]] = [:]
@@ -19,7 +44,7 @@ final class PlayableHaptics {
     /// Prepares `loaded` to play, leaving out what can't be prepared.
     init(_ loaded: LoadedHaptics) {
         self.loaded = loaded
-        hapticPatterns = coreHapticsPatterns(of: loaded.patterns)
+        hapticPatterns = PreparedPatterns(loaded.patterns)
         for index in loaded.audio.indices {
             if let player = makeAudioPlayer(for: index) {
                 idleAudioPlayers[index] = [player]
@@ -61,21 +86,18 @@ final class PlayableHaptics {
 final class Playback {
     private let onStart: @MainActor (PlaybackStart) -> Void
     private var completion: (@MainActor () -> Void)?
-    /// The Core Haptics players of the haptics, and of the media audio Core Haptics plays
+    /// The Core Haptics players of the haptics, and of the media audio Core Haptics plays. Held
+    /// until the playback completes, as their audio counts towards what Core Haptics holds
     private var hapticPlayers: [CHHapticPatternPlayer] = []
-    /// The player of the media audio Core Haptics plays, if any
-    private var coreHapticsAudioPlayer: CHHapticAdvancedPatternPlayer?
-    /// The engine that plays media audio, with the audio files the playback registered with it
-    private var registeredAudio: (engine: MediaAudioEngine, files: [URL])?
     private var playable: PlayableHaptics?
     /// The audio players taken from `playable`, with the volume each plays at unless muted
     private var audio: [(player: AVAudioPlayer, index: Int, volume: Float)] = []
-    private var timers: [Task<Void, Never>] = []
+    private var timers: [OnTimeTimer] = []
 
-    /// Whether the media's audio is silent
+    /// Whether the media's audio that `AVAudioPlayer`s play is silent. The engine that plays media
+    /// audio mutes the rest
     var isAudioMuted: Bool {
         didSet {
-            coreHapticsAudioPlayer?.isMuted = isAudioMuted
             for (player, _, volume) in audio {
                 player.volume = isAudioMuted ? 0 : volume
             }
@@ -91,10 +113,11 @@ final class Playback {
     /// Plays `playable` with `options`, unless the playback is aborted, and completes after its
     /// duration.
     ///
-    /// Core Haptics plays the media audio that its players can (see
-    /// `LoadedAudio.coreHapticsEvent(playing:)`) on the media audio engine, together with the
-    /// haptics, so that both play on one clock. `AVAudioPlayer`s play the rest of the audio. Without
-    /// audio for Core Haptics, the haptics play on `hapticEngine`.
+    /// Core Haptics plays the media audio that it can (see `LoadedAudio.coreHapticsEvent(playing:)`)
+    /// in the player of the first haptic pattern, on `mediaAudioEngine`, so that the audio and the
+    /// haptics play on one clock. `AVAudioPlayer`s play the rest of the audio, and all of it if
+    /// Core Haptics can't hold it. Without audio for Core Haptics, the haptics play on
+    /// `hapticEngine`.
     ///
     /// - Parameters:
     ///   - hapticPatterns: The haptics of `playable` as `options` play them
@@ -102,10 +125,10 @@ final class Playback {
     ///     time, or nil if there's none
     func start(
         _ playable: PlayableHaptics,
-        hapticPatterns: [CHHapticPattern],
+        hapticPatterns: PreparedPatterns,
         options: PlaybackOptions,
         on hapticEngine: CHHapticEngine?,
-        mediaAudioEngine: () -> MediaAudioEngine?
+        mediaAudioEngine: () -> CHHapticEngine?
     ) {
         guard completion != nil else {
             return
@@ -113,34 +136,41 @@ final class Playback {
         self.playable = playable
         let seek = options.haptics.seek
         let playedAudio = playable.loaded.audio.indices.filter { playable.loaded.audio[$0].end(playing: options.haptics) > seek }
-        let coreHapticsEvents = playedAudio.compactMap { index in
+        let coreHapticsAudio = playedAudio.compactMap { index in
             playable.loaded.audio[index].coreHapticsEvent(playing: options).map { (index: index, event: $0) }
         }
 
-        var engine = hapticEngine
-        var coreHapticsAudio: [(index: Int, event: CoreHapticsAudioEvent, resource: CHHapticAudioResourceID)] = []
-        if !coreHapticsEvents.isEmpty, let mediaAudioEngine = mediaAudioEngine(), started(mediaAudioEngine.hapticEngine) {
-            coreHapticsAudio = coreHapticsEvents.compactMap { index, event in
-                mediaAudioEngine.retainAudio(playable.loaded.audio[index].file).map { (index: index, event: event, resource: $0) }
-            }
-            registeredAudio = (mediaAudioEngine, coreHapticsAudio.map { playable.loaded.audio[$0.index].file })
-            if !coreHapticsAudio.isEmpty {
-                engine = mediaAudioEngine.hapticEngine
+        // When the players start, on the host clock, which is the engines', or nil for right away
+        var coreHapticsStart: TimeInterval?
+        var coreHapticsAudioIndices = Set<Int>()
+        if !coreHapticsAudio.isEmpty, let mediaAudioEngine = mediaAudioEngine(), started(mediaAudioEngine) {
+            do {
+                hapticPlayers = try makePlayers(
+                    of: hapticPatterns.coreHapticsPatterns(playingAlong: coreHapticsAudio.map(\.event)),
+                    on: mediaAudioEngine
+                )
+                coreHapticsAudioIndices = Set(coreHapticsAudio.map(\.index))
+                // After making the players, which load the audio
+                coreHapticsStart = mediaAudioEngine.currentTime + coreHapticsStartLead
+            } catch {
+                logger.info("Core Haptics can't play the media audio, so another player plays it: \(String(describing: error), privacy: .public)")
             }
         }
-        // On the host clock, which is the engine's, or nil to start right away
-        let coreHapticsStart = coreHapticsAudio.isEmpty ? nil : engine.map { $0.currentTime + coreHapticsStartLead }
-        hapticPlayers = startedPlayers(of: hapticPatterns, on: engine, at: coreHapticsStart ?? CHHapticTimeImmediate)
-        if let engine, let coreHapticsStart {
-            coreHapticsAudioPlayer = startedPlayer(
-                of: coreHapticsAudio.map { (event: $0.event, resource: $0.resource) },
-                on: engine,
-                at: coreHapticsStart,
-                isMuted: isAudioMuted
-            )
-            if let coreHapticsAudioPlayer {
-                hapticPlayers.append(coreHapticsAudioPlayer)
+        if coreHapticsStart == nil, let hapticEngine, !hapticPatterns.coreHapticsPatterns.isEmpty, started(hapticEngine) {
+            do {
+                hapticPlayers = try makePlayers(of: hapticPatterns.coreHapticsPatterns, on: hapticEngine)
+            } catch {
+                logger.error("Failed to play the haptics: \(String(describing: error), privacy: .public)")
             }
+        }
+        do {
+            for player in hapticPlayers {
+                try player.start(atTime: coreHapticsStart ?? CHHapticTimeImmediate)
+            }
+        } catch {
+            logger.error("Failed to play the haptics: \(String(describing: error), privacy: .public)")
+            stopHapticPlayers()
+            coreHapticsAudioIndices = []
         }
         let hostTime = CMClockGetTime(CMClockGetHostTimeClock()).seconds
         let start = coreHapticsStart ?? hostTime
@@ -148,8 +178,7 @@ final class Playback {
         let startDelay = max(start - hostTime, 0)
 
         let audioDurationScale = options.haptics.audioDurationScale
-        let coreHapticsIndices = coreHapticsAudioPlayer == nil ? [] : Set(coreHapticsAudio.map(\.index))
-        for index in playedAudio where !coreHapticsIndices.contains(index) {
+        for index in playedAudio where !coreHapticsAudioIndices.contains(index) {
             let loadedAudio = playable.loaded.audio[index]
             guard let player = playable.takeAudioPlayer(for: index) else {
                 continue
@@ -164,37 +193,30 @@ final class Playback {
             player.play(atTime: player.deviceCurrentTime + startDelay + max(clipStart - seek, 0))
             // Where the clip is cut off before its audio ends
             if clipEnd < clipStart + loadedAudio.fileDuration * audioDurationScale {
-                timers.append(Task {
-                    try? await Task.sleep(nanoseconds: UInt64((startDelay + clipEnd - seek) * 1_000_000_000))
-                    player.stop()
-                })
+                timers.append(OnTimeTimer(after: startDelay + clipEnd - seek) { player.stop() })
             }
         }
         onStart(PlaybackStart(hostTime: start - seek, mediaRate: 1 / audioDurationScale))
         let duration = playable.loaded.duration(playing: options.haptics)
-        timers.append(Task {
-            try? await Task.sleep(nanoseconds: UInt64((startDelay + duration) * 1_000_000_000))
-            self.complete()
-        })
+        timers.append(OnTimeTimer(after: startDelay + duration) { self.complete() })
     }
 
     /// Stops playing and completes.
     func abort() {
+        stopHapticPlayers()
+        complete()
+    }
+
+    private func stopHapticPlayers() {
         for hapticPlayer in hapticPlayers {
             try? hapticPlayer.stop(atTime: CHHapticTimeImmediate)
         }
-        complete()
     }
 
     private func complete() {
         timers.forEach { $0.cancel() }
         timers = []
-        if let registeredAudio {
-            for file in registeredAudio.files {
-                registeredAudio.engine.releaseAudio(file)
-            }
-            self.registeredAudio = nil
-        }
+        hapticPlayers = []
         for (player, index, _) in audio {
             playable?.giveBack(player, for: index)
         }
@@ -202,16 +224,6 @@ final class Playback {
         let completion = self.completion
         self.completion = nil
         completion?()
-    }
-}
-
-/// - Returns: The Core Haptics patterns of `patterns`, or none if they can't be created
-func coreHapticsPatterns(of patterns: [HapticPattern]) -> [CHHapticPattern] {
-    do {
-        return try patterns.map { try $0.coreHapticsPattern() }
-    } catch {
-        logger.error("Failed to create the haptic patterns: \(String(describing: error), privacy: .public)")
-        return []
     }
 }
 
@@ -226,52 +238,13 @@ private func started(_ hapticEngine: CHHapticEngine) -> Bool {
     }
 }
 
-/// - Parameter time: When the players start, on the engine's clock, or `CHHapticTimeImmediate`
-/// - Returns: Players of `patterns`, started together, or none if they can't play
-private func startedPlayers(of patterns: [CHHapticPattern], on hapticEngine: CHHapticEngine?, at time: TimeInterval) -> [CHHapticPatternPlayer] {
-    guard let hapticEngine, !patterns.isEmpty, started(hapticEngine) else {
-        return []
-    }
-    do {
-        // Advanced players, as the curves of Hapticlabs Studio's exports jump where what they play
-        // meets, and on newer iPhones (iPhone 16, iOS 26.5) the standard player then stops applying
-        // the curve to the events that start later, playing them louder or lower than they should
-        let players = try patterns.map { try hapticEngine.makeAdvancedPlayer(with: $0) }
-        for player in players {
-            try player.start(atTime: time)
-        }
-        return players
-    } catch {
-        logger.error("Failed to play the haptics: \(String(describing: error), privacy: .public)")
-        return []
-    }
-}
-
-/// - Parameters:
-///   - audio: Events of audio registered with `hapticEngine`
-///   - time: When the player starts, on the engine's clock
-/// - Returns: A player of `audio`, started, or nil if it can't play
-private func startedPlayer(
-    of audio: [(event: CoreHapticsAudioEvent, resource: CHHapticAudioResourceID)],
-    on hapticEngine: CHHapticEngine,
-    at time: TimeInterval,
-    isMuted: Bool
-) -> CHHapticAdvancedPatternPlayer? {
-    let events = audio.map { event, resource in
-        let parameters = [CHHapticEventParameter(parameterID: .audioVolume, value: event.volume)]
-        if let duration = event.duration {
-            return CHHapticEvent(audioResourceID: resource, parameters: parameters, relativeTime: event.time, duration: duration)
-        }
-        return CHHapticEvent(audioResourceID: resource, parameters: parameters, relativeTime: event.time)
-    }
-    do {
-        let player = try hapticEngine.makeAdvancedPlayer(with: CHHapticPattern(events: events, parameters: []))
-        player.isMuted = isMuted
-        try player.start(atTime: time)
-        return player
-    } catch {
-        logger.error("Failed to play media audio through Core Haptics: \(String(describing: error), privacy: .public)")
-        return nil
-    }
+/// - Returns: Players of `patterns`, not started yet
+/// - Throws: If Core Haptics can't play them, such as their audio if it doesn't fit in what Core
+///   Haptics holds
+private func makePlayers(of patterns: [CHHapticPattern], on hapticEngine: CHHapticEngine) throws -> [CHHapticPatternPlayer] {
+    // Advanced players, as the curves of Hapticlabs Studio's exports jump where what they play
+    // meets, and on newer iPhones (iPhone 16, iOS 26.5) the standard player then stops applying
+    // the curve to the events that start later, playing them louder or lower than they should
+    try patterns.map { try hapticEngine.makeAdvancedPlayer(with: $0) }
 }
 #endif

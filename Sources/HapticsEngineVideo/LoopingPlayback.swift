@@ -81,7 +81,7 @@ final class LoopingPlayback {
     /// Aborts the playback of the round while it plays
     private var abortRound: (@MainActor () -> Void)?
     /// Waits for the member to end once the playback of the round did
-    private var roundEnd: Task<Void, Never>?
+    private var roundEnd: OnTimeTimer?
 
     init(
         member: PlaysAlong,
@@ -145,11 +145,7 @@ final class LoopingPlayback {
             play(from: 0)
             return
         }
-        roundEnd = Task { [self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else {
-                return
-            }
+        roundEnd = OnTimeTimer(after: delay) { [self] in
             roundEnd = nil
             play(from: 0)
         }

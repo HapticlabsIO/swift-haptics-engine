@@ -17,7 +17,7 @@ final class LoadedAudioTests: XCTestCase {
     func testPlaysAllOfTheAudioThroughCoreHapticsFromWhereTheClipStarts() {
         let event = audio(MediaClip(link: "a.mp4", start: 2)).coreHapticsEvent(playing: options(seek: 0.5))
 
-        XCTAssertEqual(event, CoreHapticsAudioEvent(time: 1.5, duration: nil, volume: 1))
+        XCTAssertEqual(event, CoreHapticsAudioEvent(file: URL(fileURLWithPath: "/a.wav"), time: 1.5, volume: 1))
     }
 
     func testPlaysAClipThatStartsWhereThePlaybackDoes() {
@@ -38,17 +38,14 @@ final class LoadedAudioTests: XCTestCase {
         }
     }
 
-    func testCutsTheAudioOffWhereTheClipEnds() {
-        let event = audio(MediaClip(link: "a.mp4", duration: 3)).coreHapticsEvent(playing: options())
-
-        XCTAssertEqual(event?.duration, 3)
+    func testLeavesClipsThatCutTheAudioOffToOtherPlayers() {
+        XCTAssertNil(audio(MediaClip(link: "a.mp4", duration: 3)).coreHapticsEvent(playing: options()))
     }
 
-    func testPlaysAllOfTheAudioOfClipsAtLeastAsLongAsIt() {
-        let event = audio(MediaClip(link: "a.mp4", duration: 4)).coreHapticsEvent(playing: options())
-
-        XCTAssertNotNil(event)
-        XCTAssertNil(event?.duration)
+    func testPlaysClipsAtLeastAsLongAsTheAudio() {
+        for duration: TimeInterval in [4, 5] {
+            XCTAssertNotNil(audio(MediaClip(link: "a.mp4", duration: duration)).coreHapticsEvent(playing: options()))
+        }
     }
 
     func testMultipliesTheVolumesOfTheLinkTheClipAndThePlayback() {

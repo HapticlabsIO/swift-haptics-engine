@@ -3,10 +3,12 @@ import CoreHaptics
 import Foundation
 
 extension HapticPattern {
+    /// - Parameter audio: Media audio to play along with the haptics
     /// - Returns: The pattern for Core Haptics, with its values within their ranges
     /// - Throws: If Core Haptics rejects it
-    func coreHapticsPattern() throws -> CHHapticPattern {
-        try CHHapticPattern(dictionary: [.version: 1.0, .pattern: patternEntries])
+    func coreHapticsPattern(playingAlong audio: [CoreHapticsAudioEvent] = []) throws -> CHHapticPattern {
+        let audioEntries = audio.map { [CHHapticPattern.Key.event.rawValue: $0.ahapEvent] }
+        return try CHHapticPattern(dictionary: [.version: 1.0, .pattern: patternEntries + audioEntries])
     }
 
     /// The pattern as the entries of an AHAP file's `Pattern`, which is how Core Haptics takes
@@ -57,6 +59,24 @@ private extension HapticEvent {
             [CHHapticPattern.Key.parameterID.rawValue: $0.0.rawValue, CHHapticPattern.Key.parameterValue.rawValue: $0.1]
         }
         return event
+    }
+}
+
+private extension CoreHapticsAudioEvent {
+    /// By the file's path, as the dictionaries of patterns take audio. Unlike registered audio,
+    /// such audio plays all of the file, whatever duration the event has
+    var ahapEvent: [String: Any] {
+        [
+            CHHapticPattern.Key.eventType.rawValue: CHHapticEvent.EventType.audioCustom.rawValue,
+            CHHapticPattern.Key.time.rawValue: time,
+            CHHapticPattern.Key.eventWaveformPath.rawValue: file.path,
+            CHHapticPattern.Key.eventParameters.rawValue: [
+                [
+                    CHHapticPattern.Key.parameterID.rawValue: CHHapticEvent.ParameterID.audioVolume.rawValue,
+                    CHHapticPattern.Key.parameterValue.rawValue: volume,
+                ],
+            ],
+        ]
     }
 }
 

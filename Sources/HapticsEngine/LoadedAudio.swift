@@ -31,29 +31,25 @@ struct LoadedAudio: Equatable, Sendable {
 
     /// - Returns: The event that plays the audio in a Core Haptics pattern that starts with a
     ///   playback playing with `options`, or nil where Core Haptics can't play it so: where
-    ///   `durationScale` stretches the audio, as its players don't, and where the playback starts
-    ///   after the clip does, as they play nothing of audio that started before them
+    ///   `durationScale` stretches the audio and where the clip cuts it off, as its players play
+    ///   the audio of a file as it is, and where the playback starts after the clip does, as they
+    ///   play nothing of audio that started before them
     func coreHapticsEvent(playing options: PlaybackOptions) -> CoreHapticsAudioEvent? {
         let haptics = options.haptics
         let start = start(playing: haptics)
-        guard haptics.durationScale == 1, start >= haptics.seek else {
+        guard haptics.durationScale == 1, start >= haptics.seek, (clip.duration ?? .infinity) >= fileDuration else {
             return nil
         }
-        let duration = end(playing: haptics) - start
-        return CoreHapticsAudioEvent(
-            time: start - haptics.seek,
-            duration: duration < fileDuration ? duration : nil,
-            volume: volume(playing: options.audioVolume)
-        )
+        return CoreHapticsAudioEvent(file: file, time: start - haptics.seek, volume: volume(playing: options.audioVolume))
     }
 }
 
-/// An event of a Core Haptics pattern that plays the audio of a media clip.
+/// An event of a Core Haptics pattern that plays all of the audio of a media clip.
 struct CoreHapticsAudioEvent: Equatable, Sendable {
+    /// The audio as a WAV file
+    var file: URL
     /// Seconds since the start of the pattern
     var time: TimeInterval
-    /// How long the audio plays before the clip cuts it off, in seconds. Nil to play all of it
-    var duration: TimeInterval?
     /// From 0 to 1
     var volume: Float
 }
