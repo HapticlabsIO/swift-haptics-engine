@@ -15,9 +15,6 @@ final class PlayableHaptics {
     /// Players prepared to play each of `loaded.audio`, by its index, which playbacks take and
     /// give back. One per audio to begin with, so that the first playback starts right away
     private var idleAudioPlayers: [Int: [AVAudioPlayer]] = [:]
-    /// Each of `loaded.audio` registered with a `MediaAudioEngine` by its index, where the engine
-    /// took it
-    private var coreHapticsAudio: [Int: CoreHapticsAudioResource] = [:]
 
     /// Prepares `loaded` to play, leaving out what can't be prepared.
     init(_ loaded: LoadedHaptics) {
@@ -44,17 +41,6 @@ final class PlayableHaptics {
         idleAudioPlayers[index, default: []].append(player)
     }
 
-    /// - Returns: `loaded.audio[index]` registered with `engine`, which registers it unless it is
-    ///   since the engine last reset, or nil if the engine refuses it. A refusal isn't final, as
-    ///   Core Haptics may take the audio once other audio is unregistered
-    func coreHapticsAudio(for index: Int, on engine: MediaAudioEngine) -> CHHapticAudioResourceID? {
-        if let registered = coreHapticsAudio[index], registered.generation == engine.generation {
-            return registered.id
-        }
-        coreHapticsAudio[index] = engine.register(loaded.audio[index].file)
-        return coreHapticsAudio[index]?.id
-    }
-
     private func makeAudioPlayer(for index: Int) -> AVAudioPlayer? {
         let audio = loaded.audio[index]
         do {
@@ -79,6 +65,8 @@ final class Playback {
     private var hapticPlayers: [CHHapticPatternPlayer] = []
     /// The player of the media audio Core Haptics plays, if any
     private var coreHapticsAudioPlayer: CHHapticAdvancedPatternPlayer?
+    /// The engine that plays media audio, with the audio files the playback registered with it
+    private var registeredAudio: (engine: MediaAudioEngine, files: [URL])?
     private var playable: PlayableHaptics?
     /// The audio players taken from `playable`, with the volume each plays at unless muted
     private var audio: [(player: AVAudioPlayer, index: Int, volume: Float)] = []
@@ -133,8 +121,9 @@ final class Playback {
         var coreHapticsAudio: [(index: Int, event: CoreHapticsAudioEvent, resource: CHHapticAudioResourceID)] = []
         if !coreHapticsEvents.isEmpty, let mediaAudioEngine = mediaAudioEngine(), started(mediaAudioEngine.hapticEngine) {
             coreHapticsAudio = coreHapticsEvents.compactMap { index, event in
-                playable.coreHapticsAudio(for: index, on: mediaAudioEngine).map { (index: index, event: event, resource: $0) }
+                mediaAudioEngine.retainAudio(playable.loaded.audio[index].file).map { (index: index, event: event, resource: $0) }
             }
+            registeredAudio = (mediaAudioEngine, coreHapticsAudio.map { playable.loaded.audio[$0.index].file })
             if !coreHapticsAudio.isEmpty {
                 engine = mediaAudioEngine.hapticEngine
             }
@@ -200,6 +189,12 @@ final class Playback {
     private func complete() {
         timers.forEach { $0.cancel() }
         timers = []
+        if let registeredAudio {
+            for file in registeredAudio.files {
+                registeredAudio.engine.releaseAudio(file)
+            }
+            self.registeredAudio = nil
+        }
         for (player, index, _) in audio {
             playable?.giveBack(player, for: index)
         }

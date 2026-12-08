@@ -22,7 +22,7 @@ What an iPhone 8 on iOS 16 showed, which Apple doesn't document:
 - `CHHapticEngine.currentTime` is the host clock (`CACurrentMediaTime`), so a start time on it is a `PlaybackStart.hostTime`.
 - Audio events stay in sync with haptics on the same engine, also on separate players started at the same time. Two engines' haptics mix.
 - `CHHapticAdvancedPatternPlayer.playbackRate` doesn't stretch audio events, and a seek or `start(atTime:)` past the start of an audio event plays nothing of it. Hence `AVAudioPlayer` for stretched audio and for clips a playback seeks into.
-- `registerAudioResource` can fail with -4825, which falls back to `AVAudioPlayer`.
+- Registered audio shares a budget of about 4 MB per process, across engines (3.7 MB registered, 4.4 MB failed with -4825), freed by `unregisterAudioResource`. So playbacks register their audio only while they play (`MediaAudioEngine.retainAudio`), and what doesn't fit falls back to `AVAudioPlayer`. Registering a file that's registered already returns its ID again, so playbacks of the same file share it.
 - An audio session interruption, such as another app starting music, stops every engine, haptics-only ones too, until `start()`, which each playback calls.
 - On an engine made with `CHHapticEngine(audioSession: .sharedInstance())`, audio follows the category of the app's session: `.playback` plays on silent, while the default `.soloAmbient` mutes it. Engines made with `CHHapticEngine()` weren't tried with other categories.
 

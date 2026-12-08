@@ -11,8 +11,9 @@ import CoreHaptics
 @MainActor
 final class MediaAudioEngine {
     let hapticEngine: CHHapticEngine
-    /// Advances whenever the engine resets, which drops the audio registered with it
-    private(set) var generation = 0
+    /// The audio files registered with the engine, with how many playbacks play each. Core Haptics
+    /// gives a file that is registered already its ID again, so playbacks share it
+    private var registeredAudio: [URL: (id: CHHapticAudioResourceID, playbacks: Int)] = [:]
 
     /// - Returns: Nil if the engine can't be created
     init?() {
@@ -28,41 +29,43 @@ final class MediaAudioEngine {
         }
         // Each playback starts it again
         hapticEngine.isAutoShutdownEnabled = true
-        hapticEngine.resetHandler = { [weak self] in
-            Task { @MainActor in
-                self?.generation += 1
-            }
-        }
     }
 
-    /// - Returns: `file` registered for the engine's players, or nil if the engine refuses it
-    func register(_ file: URL) -> CoreHapticsAudioResource? {
+    /// Registers `file` for a playback's players, unless it is already, until the playback
+    /// releases it with `releaseAudio(_:)`.
+    ///
+    /// Core Haptics holds about 4 MB of audio at once in a process, which a playback's audio may
+    /// not fit in, so playbacks only hold theirs while they play.
+    ///
+    /// - Returns: The ID of the registered audio, or nil if the engine refuses it
+    func retainAudio(_ file: URL) -> CHHapticAudioResourceID? {
+        if let registered = registeredAudio[file] {
+            registeredAudio[file] = (registered.id, registered.playbacks + 1)
+            return registered.id
+        }
         do {
             let id = try hapticEngine.registerAudioResource(file, options: [:])
-            return CoreHapticsAudioResource(id: id, generation: generation, hapticEngine: hapticEngine)
+            registeredAudio[file] = (id, 1)
+            return id
         } catch {
             logger.info("Core Haptics can't play the audio \(file.path, privacy: .public), so another player plays it: \(String(describing: error), privacy: .public)")
             return nil
         }
     }
-}
 
-/// Audio registered with a `MediaAudioEngine`, until released.
-final class CoreHapticsAudioResource {
-    let id: CHHapticAudioResourceID
-    /// The `MediaAudioEngine.generation` it's registered in
-    let generation: Int
-    private let hapticEngine: CHHapticEngine
-
-    init(id: CHHapticAudioResourceID, generation: Int, hapticEngine: CHHapticEngine) {
-        self.id = id
-        self.generation = generation
-        self.hapticEngine = hapticEngine
-    }
-
-    deinit {
-        // Fails harmlessly once the engine reset, which dropped it
-        try? hapticEngine.unregisterAudioResource(id)
+    /// Unregisters `file` once the last playback that registered it with `retainAudio(_:)`
+    /// releases it.
+    func releaseAudio(_ file: URL) {
+        guard let registered = registeredAudio[file] else {
+            return
+        }
+        if registered.playbacks > 1 {
+            registeredAudio[file] = (registered.id, registered.playbacks - 1)
+            return
+        }
+        registeredAudio[file] = nil
+        // Fails harmlessly if the engine reset, which dropped it
+        try? hapticEngine.unregisterAudioResource(registered.id)
     }
 }
 #endif
