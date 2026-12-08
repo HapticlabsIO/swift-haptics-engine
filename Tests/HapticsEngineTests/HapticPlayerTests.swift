@@ -78,7 +78,7 @@ final class HapticPlayerTests: XCTestCase {
         var start: PlaybackStart?
         let beforePlaying = CMClockGetTime(CMClockGetHostTimeClock()).seconds
 
-        player.play(path: path, seek: 1, durationScale: 4, onStart: {
+        _ = player.play(path: path, seek: 1, durationScale: 4, onStart: {
             start = $0
             started.fulfill()
         }, completion: {})
