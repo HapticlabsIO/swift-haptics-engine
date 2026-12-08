@@ -55,7 +55,7 @@ final class MyPlayer: HapticPlayer {
 
 Each pattern plays on a Core Haptics advanced pattern player, which plays curves that jump, and Core Haptics mixes the patterns of a playback with those of the playbacks playing already, of any of the app's players. On devices without haptics, such as iPads, the media's audio plays alone; `supportsHaptics` tells which it is.
 
-The engine plays media audio with `AVAudioPlayer`, in your app's audio session. To play it while the device is muted, for instance, set the `AVAudioSession` category to `.playback`.
+Core Haptics plays a clip's audio together with the haptics, on one clock, if it can: if `durationScale` is 1, the playback starts at or before the clip, and Core Haptics accepts the audio file. Otherwise `AVAudioPlayer` plays it, started along with the haptics. Both play in your app's audio session. To play media audio while the device is muted, for instance, set the `AVAudioSession` category to `.playback`.
 
 ## Media
 

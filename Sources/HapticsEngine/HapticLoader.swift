@@ -3,31 +3,6 @@ import AVFoundation
 import CryptoKit
 import UniformTypeIdentifiers
 
-/// The audio of a media clip, extracted to play along with the haptics.
-struct LoadedAudio: Equatable, Sendable {
-    let clip: MediaClip
-    /// The audio as a WAV file
-    let file: URL
-    /// What the clip's link sets the volume to, from 0 to `fullVolume`
-    let linkVolume: Float
-    /// How long the audio in `file` lasts, in seconds
-    let fileDuration: TimeInterval
-
-    /// - Returns: When the clip starts in a playback playing with `options`, in seconds of the
-    ///   playback
-    func start(playing options: HapticsOptions) -> TimeInterval {
-        clip.start * options.durationScale
-    }
-
-    /// - Returns: When the clip ends in a playback playing with `options`, in seconds of the
-    ///   playback: where its audio, stretched as far as `audioDurationScales` go, ends, or where
-    ///   the clip cuts it off
-    func end(playing options: HapticsOptions) -> TimeInterval {
-        let cutoff = (clip.duration ?? .infinity) * options.durationScale
-        return start(playing: options) + min(fileDuration * options.audioDurationScale, cutoff)
-    }
-}
-
 /// A haptic file loaded to play.
 struct LoadedHaptics: Sendable {
     let content: HapticContent

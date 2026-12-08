@@ -175,8 +175,11 @@ final class HapticEngine {
     private static let cacheDirectoryName = "hapticlabsHapticsEngineCache"
 
     private let loader: HapticLoader
-    /// Nil on devices without haptics
+    /// Plays haptics without the app's audio session. Nil on devices without haptics
     private let hapticEngine: CHHapticEngine?
+    /// Plays the media audio that Core Haptics can play, together with the haptics. Made once a
+    /// playback has such audio, as it uses the app's audio session
+    private var mediaAudioEngine: MediaAudioEngine?
 
     private var preloaded: [LoadKey: PlayableHaptics] = [:]
     private var preloading: [LoadKey: Preload] = [:]
@@ -192,7 +195,10 @@ final class HapticEngine {
 
     var isHapticsMuted: Bool {
         get { hapticEngine?.isMutedForHaptics ?? false }
-        set { hapticEngine?.isMutedForHaptics = newValue }
+        set {
+            hapticEngine?.isMutedForHaptics = newValue
+            mediaAudioEngine?.hapticEngine.isMutedForHaptics = newValue
+        }
     }
 
     var isAudioMuted = false {
@@ -311,14 +317,24 @@ final class HapticEngine {
     /// may take a while.
     private func start(_ playback: Playback, of playable: PlayableHaptics, with options: PlaybackOptions) {
         if playable.loaded.hapticsOptions == options.haptics {
-            playback.start(playable, hapticPatterns: playable.hapticPatterns, options: options, on: hapticEngine)
+            playback.start(playable, hapticPatterns: playable.hapticPatterns, options: options, on: hapticEngine, mediaAudioEngine: madeMediaAudioEngine)
             return
         }
         let patterns = playable.loaded.content.patterns
         Task {
             let playing = await Task.detached { patterns.map { $0.playing(options.haptics) } }.value
-            playback.start(playable, hapticPatterns: coreHapticsPatterns(of: playing), options: options, on: self.hapticEngine)
+            playback.start(playable, hapticPatterns: coreHapticsPatterns(of: playing), options: options, on: self.hapticEngine, mediaAudioEngine: self.madeMediaAudioEngine)
         }
+    }
+
+    /// - Returns: `mediaAudioEngine`, which it makes unless it's made, or nil on devices without
+    ///   haptics or if it can't be made
+    private func madeMediaAudioEngine() -> MediaAudioEngine? {
+        if mediaAudioEngine == nil && hapticEngine != nil {
+            mediaAudioEngine = MediaAudioEngine()
+            mediaAudioEngine?.hapticEngine.isMutedForHaptics = isHapticsMuted
+        }
+        return mediaAudioEngine
     }
 
     /// Loads the haptic file of `key` in the background, like `runInBackground(_:then:)`, and
@@ -373,7 +389,7 @@ private func makeHapticEngine() -> CHHapticEngine? {
     }
     do {
         let hapticEngine = try CHHapticEngine()
-        // Media audio plays separately, which lets the engine start faster
+        // Without the app's audio session, which the media audio engine uses
         hapticEngine.playsHapticsOnly = true
         // Each playback starts it again
         hapticEngine.isAutoShutdownEnabled = true

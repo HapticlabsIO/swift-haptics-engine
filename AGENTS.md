@@ -12,9 +12,19 @@ Swift package `HapticsEngine`, with the pods `HapticsEngine` and `HapticsEngineV
 ## Layout
 
 - `HapticPattern.swift` is the model of Core Haptics patterns, and `HapticFormat.swift` what a format decodes to (`HapticContent`, `MediaClip`) and from (`HapticSource`). Both are pure Swift. `HapticPattern+Playing.swift` applies `HapticsOptions` (seek, scales, offset) to patterns, purely, so that it's tested on Linux; `HapticPattern+CoreHaptics.swift` then turns them into `CHHapticPattern`s through AHAP dictionaries.
-- `HapticLoader.load` turns a file into a `LoadedHaptics`: the decoded content, patterns for its options, and extracted media audio, through `MediaSource`, `MediaVolume`, `RenderCache` and `WavWriter`. `Playback` plays a `PlayableHaptics`. `HapticEngine`, in `HapticPlayer.swift`, is the app's one engine, which loads and plays for all players, keyed by `LoadKey` (format name and path); `HapticPlayer` is the public API over it, which players subclass.
+- `HapticLoader.load` turns a file into a `LoadedHaptics`: the decoded content, patterns for its options, and extracted media audio, through `MediaSource`, `MediaVolume`, `RenderCache` and `WavWriter`. `Playback` plays a `PlayableHaptics`: its haptics on a haptics-only engine, or, when Core Haptics can play some of its media audio (`LoadedAudio.coreHapticsEvent`, pure so that it's tested on Linux), on `MediaAudioEngine` together with that audio, at one start time. `AVAudioPlayer`s play the rest of the audio. The media audio engine is apart because it uses the app's audio session, which playbacks without such audio needn't touch. `HapticEngine`, in `HapticPlayer.swift`, is the app's one engine, which loads and plays for all players, keyed by `LoadKey` (format name and path); `HapticPlayer` is the public API over it, which players subclass.
 - `HapticsEngineVideo` (product, target and `HapticsEngineVideo.podspec`, released with the same tag) has `HapticVideoView` (`AVPlayer`, started with `setRate(_:time:atHostTime:)` on the host clock of `play`'s `PlaybackStart`), `PlayAlongGroup`, and `HapticPlayer.playLooping`, whose logic is in `LoopingPlayback`, apart from `HapticPlayer` and the host clock so that its tests run on Linux. It's apart so that apps without video don't link it. It imports `HapticsEngine` under `#if canImport(HapticsEngine)`, like swift-hapticlabs-player does, because the React Native and Flutter packages compile copies of both targets into one module.
 - Tests use `TestFormat`, a line-per-item text format in `TestHelpers.swift`, and `TestHttpServer` for streamed media. `Tests/HapticsEngineTests/Fixtures/test.mp4` is 4 s of stereo AAC with video. `HapticPlayerTests` extract into the real caches directory, as the cache's location isn't configurable.
+
+## Core Haptics' audio
+
+What an iPhone 8 on iOS 16 showed, which Apple doesn't document:
+- `CHHapticEngine.currentTime` is the host clock (`CACurrentMediaTime`), so a start time on it is a `PlaybackStart.hostTime`.
+- Audio events stay in sync with haptics on the same engine, also on separate players started at the same time. Two engines' haptics mix.
+- `CHHapticAdvancedPatternPlayer.playbackRate` doesn't stretch audio events, and a seek or `start(atTime:)` past the start of an audio event plays nothing of it. Hence `AVAudioPlayer` for stretched audio and for clips a playback seeks into.
+- `registerAudioResource` can fail with -4825, which falls back to `AVAudioPlayer`.
+- An audio session interruption, such as another app starting music, stops every engine, haptics-only ones too, until `start()`, which each playback calls.
+- On an engine made with `CHHapticEngine(audioSession: .sharedInstance())`, audio follows the category of the app's session: `.playback` plays on silent, while the default `.soloAmbient` mutes it. Engines made with `CHHapticEngine()` weren't tried with other categories.
 
 ## Conventions
 
