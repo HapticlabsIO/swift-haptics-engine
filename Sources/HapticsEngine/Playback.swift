@@ -3,8 +3,10 @@ import AVFoundation
 import CoreHaptics
 
 /// How far ahead a playback that plays media audio through Core Haptics starts its players, so
-/// that its engine starts the haptics and the audio together, on time
-private let coreHapticsStartLead: TimeInterval = 0.05
+/// that its engine starts the haptics and the audio together, on time. Core Haptics plays nothing
+/// of audio it starts late: on an iPhone 8, a freshly started engine missed all of 3 MB of audio
+/// with 0.05 s
+private let coreHapticsStartLead: TimeInterval = 0.1
 
 /// Haptic patterns, prepared for Core Haptics.
 struct PreparedPatterns {

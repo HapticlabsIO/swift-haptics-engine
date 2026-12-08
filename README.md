@@ -55,7 +55,7 @@ final class MyPlayer: HapticPlayer {
 
 Each pattern plays on a Core Haptics advanced pattern player, which plays curves that jump, and Core Haptics mixes the patterns of a playback with those of the playbacks playing already, of any of the app's players. On devices without haptics, such as iPads, the media's audio plays alone; `supportsHaptics` tells which it is.
 
-Core Haptics plays a clip's audio in the same player as the haptics, if it can: if `durationScale` is 1, the playback starts at or before the clip, the clip doesn't cut the audio off, and the audio fits in what Core Haptics holds at once: about 4 MB across all playbacks, some 23 s of 16-bit 44.1 kHz stereo. Otherwise `AVAudioPlayer` plays it, started along with the haptics. Both play in your app's audio session. To play media audio while the device is muted, for instance, set the `AVAudioSession` category to `.playback`.
+Core Haptics plays a clip's audio in the same player as the haptics, if it can: if `durationScale` is 1, the playback starts at or before the clip, the clip doesn't cut the audio off, and the audio fits in what Core Haptics holds at once: about 4 MB across all playbacks, some 23 s of 16-bit 44.1 kHz stereo. Otherwise `AVAudioPlayer` plays it, started along with the haptics. A playback whose audio Core Haptics plays starts 0.1 s after `play`, as Core Haptics plays nothing of audio it starts late, while other playbacks start right away: two files played at once may start up to 0.1 s apart. Both players play in your app's audio session. To play media audio while the device is muted, for instance, set the `AVAudioSession` category to `.playback`.
 
 ## Media
 
@@ -179,7 +179,7 @@ Whether the device plays haptics. Where it doesn't, such as on an iPad, the medi
 
 ### `var isHapticsMuted: Bool`, `var isAudioMuted: Bool`
 
-Whether the haptics, or the media audio, of all the app's players are silent. Playbacks go on meanwhile, and the other plays on. Both are `false` to begin with.
+Whether the haptics, or the media audio, of all the app's players are silent. Playbacks go on meanwhile, and the other plays on. Both are `false` to begin with. While Core Haptics plays media audio, it fades the haptics out, and back in, over about a second.
 
 ## Video views
 
