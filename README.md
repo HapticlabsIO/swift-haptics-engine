@@ -55,7 +55,7 @@ final class MyPlayer: HapticPlayer {
 
 Each pattern plays on a Core Haptics advanced pattern player, which plays curves that jump, and Core Haptics mixes the patterns of a playback with those of the playbacks playing already, of any of the app's players. On devices without haptics, such as iPads, the media's audio plays alone; `supportsHaptics` tells which it is.
 
-Core Haptics plays a clip's audio in the same player as the haptics, if it can: if `durationScale` is 1, the playback starts at or before the clip, the clip doesn't cut the audio off, and the audio fits in what Core Haptics holds at once: about 4 MB across all playbacks, some 23 s of 16-bit 44.1 kHz stereo. Otherwise `AVAudioPlayer` plays it, started along with the haptics. Both players play in your app's audio session. To play media audio while the device is muted, for instance, set the `AVAudioSession` category to `.playback`.
+Core Haptics plays a clip's audio in the same player as the haptics, if it can: if `durationScale` is 1, the playback starts at or before the clip, the clip doesn't cut the audio off, and the audio fits in what Core Haptics holds at once: about 4 MB across all playbacks and preloaded files, some 23 s of 16-bit 44.1 kHz stereo, for which preloaded files make room as [`preload`](#func-preload) describes. Otherwise `AVAudioPlayer` plays it, started along with the haptics. Both players play in your app's audio session. To play media audio while the device is muted, for instance, set the `AVAudioSession` category to `.playback`.
 
 ## Media
 
@@ -76,7 +76,7 @@ If the media can't be reached or read, the haptics play alone.
 
 - **Extracted media audio:** Kept as WAV files in the app's caches directory, so it's extracted once and reused across app restarts. It's named by a hash of the media's location, so files linking the same media share it, whichever of the app's players plays them. If the media at a location changes, call `clearCache()`. iOS may delete the caches directory when storage runs low, and the audio is extracted again then.
 - **Media:** Read in place from files. To extract its audio, media at URLs is downloaded to a temporary file, which is deleted afterwards. Reading metadata streams a little of it.
-- **Haptic patterns and prepared audio players:** Kept in memory only, by `preload` until `unload`.
+- **Haptic patterns and prepared players:** Kept in memory only, by `preload` until `unload`. Core Haptics players count towards the ~4 MB of audio Core Haptics holds at once, so the oldest kept ones make room for new ones, see [`preload`](#func-preload).
 
 ## `HapticPlayer`
 
@@ -113,7 +113,7 @@ Plays a haptic file, such as `let abort = player.play(path: path, seek: 2, durat
 - **Behavior:**
   - The scales and the offset change the haptics, as [below](#how-the-options-change-the-haptics). `durationScale` also stretches the media's audio, keeping its pitch, so that both play in sync. The audio stretches by 0.5 to 2 at most, as far as `AVAudioPlayer` does: with a `durationScale` beyond that, the haptics and media drift apart. Otherwise the media plays at its own pitch and volume.
   - Plays along with the playbacks playing already, of any of the app's players: Core Haptics mixes their haptics, and their media's audio plays together.
-  - Plays right away if the file is preloaded. With a `seek` or scales other than the defaults, it turns the haptics into patterns in the background first.
+  - Plays right away if the file is preloaded, on the Core Haptics players kept for it unless it's playing already or plays with options other than the defaults. With a `seek` or scales other than the defaults, it turns the haptics into patterns in the background first.
   - Otherwise loads it in the background first, like `preload`, without keeping it in memory.
   - Completes after the [duration](#func-getmetadata) `getMetadata` reports, taking the durations of the media's extracted audio and of the haptics as `durationScale` stretches them, minus `seek`.
   - If the media can't be reached or read, plays the haptics alone. Files that can't be read play nothing and complete right away.
@@ -159,7 +159,9 @@ Preloads a haptic file for low-latency playback.
   - `completion`: Called once the file is loaded, right away if it's preloaded already. From then on `play` starts right away.
 - **Behavior:**
   - Loads the file in the background. Extracts its media's audio unless it's cached.
-  - Keeps what it loaded in memory until `unload` or `unloadAll`.
+  - Keeps what it loaded in memory until `unload` or `unloadAll`, with Core Haptics players made for it, so that `play` with the default `seek`, scales and `audioVolume` starts without making them, which takes some 10 to 40 ms with audio. A playback takes them and, once it completes, gives them back. It also starts the engine they play on, which otherwise the first `play` would wait up to some 150 ms for, until it stops again after about 2 minutes idle.
+  - Core Haptics holds about 4 MB of media audio at once, across the app. Whenever a preload or a playback needs room for its audio, the kept players that hold audio are released, those kept the longest first, until it fits. Their file stays preloaded and plays as if it weren't the next time, after which its players are kept again. A file whose audio can't fit even alone releases them all once, after which its audio plays on `AVAudioPlayer`, until `clearCache`.
+  - Preloading a file whose media audio Core Haptics plays uses your app's audio session, as playing it does. With a category that doesn't mix with other apps' audio, such as the default one, that stops their music.
 
 ### `func unload(path: String)`
 
