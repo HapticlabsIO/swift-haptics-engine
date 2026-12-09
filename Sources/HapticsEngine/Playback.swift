@@ -2,12 +2,6 @@
 import AVFoundation
 import CoreHaptics
 
-/// How far ahead a playback that plays media audio through Core Haptics starts its players, so
-/// that its engine starts the haptics and the audio together, on time. Core Haptics plays nothing
-/// of audio it starts late: on an iPhone 8, a freshly started engine missed all of 3 MB of audio
-/// with 0.05 s
-private let coreHapticsStartLead: TimeInterval = 0.1
-
 /// Haptic patterns, prepared for Core Haptics.
 struct PreparedPatterns {
     let patterns: [HapticPattern]
@@ -142,8 +136,6 @@ final class Playback {
             playable.loaded.audio[index].coreHapticsEvent(playing: options).map { (index: index, event: $0) }
         }
 
-        // When the players start, on the host clock, which is the engines', or nil for right away
-        var coreHapticsStart: TimeInterval?
         var coreHapticsAudioIndices = Set<Int>()
         if !coreHapticsAudio.isEmpty, let mediaAudioEngine = mediaAudioEngine(), started(mediaAudioEngine) {
             do {
@@ -152,13 +144,11 @@ final class Playback {
                     on: mediaAudioEngine
                 )
                 coreHapticsAudioIndices = Set(coreHapticsAudio.map(\.index))
-                // After making the players, which load the audio
-                coreHapticsStart = mediaAudioEngine.currentTime + coreHapticsStartLead
             } catch {
                 logger.info("Core Haptics can't play the media audio, so another player plays it: \(String(describing: error), privacy: .public)")
             }
         }
-        if coreHapticsStart == nil, let hapticEngine, !hapticPatterns.coreHapticsPatterns.isEmpty, started(hapticEngine) {
+        if coreHapticsAudioIndices.isEmpty, let hapticEngine, !hapticPatterns.coreHapticsPatterns.isEmpty, started(hapticEngine) {
             do {
                 hapticPlayers = try makePlayers(of: hapticPatterns.coreHapticsPatterns, on: hapticEngine)
             } catch {
@@ -167,17 +157,17 @@ final class Playback {
         }
         do {
             for player in hapticPlayers {
-                try player.start(atTime: coreHapticsStart ?? CHHapticTimeImmediate)
+                // Not at a time ahead: Core Haptics drops what a player would start less than
+                // about 50 ms ahead, haptics and audio alike, while it plays all of what it
+                // starts immediately
+                try player.start(atTime: CHHapticTimeImmediate)
             }
         } catch {
             logger.error("Failed to play the haptics: \(String(describing: error), privacy: .public)")
             stopHapticPlayers()
             coreHapticsAudioIndices = []
         }
-        let hostTime = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-        let start = coreHapticsStart ?? hostTime
-        // 0 if starting the players took longer than the lead
-        let startDelay = max(start - hostTime, 0)
+        let start = CMClockGetTime(CMClockGetHostTimeClock()).seconds
 
         let audioDurationScale = options.haptics.audioDurationScale
         for index in playedAudio where !coreHapticsAudioIndices.contains(index) {
@@ -192,15 +182,15 @@ final class Playback {
             player.volume = isAudioMuted ? 0 : volume
             audio.append((player, index, volume))
             player.currentTime = max(seek - clipStart, 0) / audioDurationScale
-            player.play(atTime: player.deviceCurrentTime + startDelay + max(clipStart - seek, 0))
+            player.play(atTime: player.deviceCurrentTime + max(clipStart - seek, 0))
             // Where the clip is cut off before its audio ends
             if clipEnd < clipStart + loadedAudio.fileDuration * audioDurationScale {
-                timers.append(OnTimeTimer(after: startDelay + clipEnd - seek) { player.stop() })
+                timers.append(OnTimeTimer(after: clipEnd - seek) { player.stop() })
             }
         }
         onStart(PlaybackStart(hostTime: start - seek, mediaRate: 1 / audioDurationScale))
         let duration = playable.loaded.duration(playing: options.haptics)
-        timers.append(OnTimeTimer(after: startDelay + duration) { self.complete() })
+        timers.append(OnTimeTimer(after: duration) { self.complete() })
     }
 
     /// Stops playing and completes.
