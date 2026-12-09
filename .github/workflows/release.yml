@@ -1,0 +1,84 @@
+name: Release on version change
+
+# Tags and creates a GitHub release whenever a new HapticsEngine.podspec version lands on main.
+# Swift packages and pods from git are released by their tags, so that is the whole release.
+# Mirrors HapticlabsIO/workflows' release-on-version-change.yml, which this public repo can't call
+# because that repo is private.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - HapticsEngine.podspec
+  # To release a version that is already in the podspec, such as the first one
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Tag and release
+    # A manual run can target any branch, but only main may be released
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    # Serialise runs so two pushes in quick succession can't race for the same version
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Determine whether the version is already released
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          podspec_version() {
+            sed -nE 's/^\s*s\.version\s*=\s*"([^"]+)".*$/\1/p' "$1" | head -n1
+          }
+          version=$(podspec_version HapticsEngine.podspec)
+          video_version=$(podspec_version HapticsEngineVideo.podspec)
+
+          if [ -z "$version" ]; then
+            echo "No version found in HapticsEngine.podspec" >&2
+            exit 1
+          fi
+          # Both pods are taken from the same tag
+          if [ "$video_version" != "$version" ]; then
+            echo "HapticsEngineVideo.podspec is at ${video_version}, HapticsEngine.podspec at ${version}" >&2
+            exit 1
+          fi
+
+          tag="v${version}"
+
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "${tag} already exists - nothing to release"
+            released=false
+          else
+            echo "${tag} is new - releasing"
+            released=true
+          fi
+
+          {
+            echo "released=$released"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create tag and release
+        if: steps.version.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes

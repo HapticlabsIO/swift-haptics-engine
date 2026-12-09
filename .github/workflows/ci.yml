@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, Test
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # On macOS, which runs all tests, including those of Core Haptics and AVFoundation
+      - name: Run the tests
+        run: swift test
+
+      # The video views compile only for iOS, as they're UIKit views
+      - name: Build for iOS
+        run: |
+          xcodebuild build -scheme HapticsEngine -destination 'generic/platform=iOS'
+          xcodebuild build -scheme HapticsEngineVideo -destination 'generic/platform=iOS'
+
+      # Builds the pods, as CocoaPods users such as React Native apps get them
+      - name: Build the pods
+        run: |
+          pod lib lint HapticsEngine.podspec --allow-warnings
+          pod lib lint HapticsEngineVideo.podspec --include-podspecs=HapticsEngine.podspec --allow-warnings
